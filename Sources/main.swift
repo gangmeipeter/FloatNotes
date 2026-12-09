@@ -384,8 +384,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var fileURL: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("FloatNotes", isDirectory: true)
+        // FLOATNOTES_DATA_DIR points the app at another folder, for demos and testing.
+        let dir: URL
+        if let custom = ProcessInfo.processInfo.environment["FLOATNOTES_DATA_DIR"], !custom.isEmpty {
+            dir = URL(fileURLWithPath: custom, isDirectory: true)
+        } else {
+            dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("FloatNotes", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("notes.json")
     }
@@ -394,7 +400,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         buildMenus()
         load()
         for note in store.notes { register(note) }
-        showLibrary(select: nil)
+        let newest = store.notes.max { $0.updatedAt < $1.updatedAt }
+        showLibrary(select: newest?.id)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
