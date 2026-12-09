@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="96" alt="FloatNotes icon">
+
 # FloatNotes
 
 Notes for macOS that can float on top of every window.
@@ -117,7 +119,7 @@ Quit the app and delete it from Applications. To delete your notes as well, remo
 
 ## Working on the code
 
-The whole app is one file, [Sources/main.swift](Sources/main.swift), written in Swift with AppKit and SwiftUI. `build.sh` compiles it with `swiftc` and wraps the result in an app bundle, so you don't need an Xcode project.
+The whole app is one file, [Sources/main.swift](Sources/main.swift), written in Swift with AppKit and SwiftUI. `build.sh` compiles it with `swiftc` and wraps the result in an app bundle, so you don't need an Xcode project. The icon is drawn by `scripts/make-icon.swift`.
 
 Each floating card is an `NSPanel` at the floating window level, set to join all Spaces. The list window and the cards read from the same note objects, which is how an edit in one shows up in the other.
 

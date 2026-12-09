@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 
 APP="FloatNotes.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 
 swiftc -O -swift-version 5 Sources/main.swift -o "$APP/Contents/MacOS/FloatNotes"
 
@@ -16,6 +17,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <dict>
     <key>CFBundleName</key><string>FloatNotes</string>
     <key>CFBundleIdentifier</key><string>com.floatnotes.app</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleExecutable</key><string>FloatNotes</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
