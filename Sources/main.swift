@@ -13,22 +13,33 @@ struct NoteData: Codable {
     var w: Double
     var h: Double
     var updatedAt: Date
+    var floating: Bool?
 }
 
-final class Note: ObservableObject {
+final class Note: ObservableObject, Identifiable {
     let id: UUID
     @Published var title: String { didSet { if title != oldValue { touch() } } }
     @Published var text: String { didSet { if text != oldValue { touch() } } }
     @Published var color: Int { didSet { onChange?() } }
+    @Published var floating: Bool {
+        didSet {
+            if floating != oldValue {
+                onFloatingChange?()
+                onChange?()
+            }
+        }
+    }
     @Published var updatedAt: Date
     var frame: NSRect
     var onChange: (() -> Void)?
+    var onFloatingChange: (() -> Void)?
 
     init(data: NoteData) {
         id = data.id
         title = data.title
         text = data.text
         color = data.color
+        floating = data.floating ?? true
         updatedAt = data.updatedAt
         frame = NSRect(x: data.x, y: data.y, width: data.w, height: data.h)
     }
@@ -41,8 +52,26 @@ final class Note: ObservableObject {
     var data: NoteData {
         NoteData(id: id, title: title, text: text, color: color,
                  x: frame.origin.x, y: frame.origin.y,
-                 w: frame.width, h: frame.height, updatedAt: updatedAt)
+                 w: frame.width, h: frame.height,
+                 updatedAt: updatedAt, floating: floating)
     }
+}
+
+final class NoteStore: ObservableObject {
+    @Published var notes: [Note] = []
+    @Published var selection: UUID?
+
+    var selected: Note? {
+        notes.first { $0.id == selection }
+    }
+}
+
+/// What the views can ask the app to do.
+struct NoteActions {
+    var newNote: () -> Void
+    var newFloatingNote: () -> Void
+    var delete: (Note) -> Void
+    var showInList: (Note) -> Void
 }
 
 struct Palette {
@@ -64,7 +93,19 @@ struct Palette {
     }
 }
 
-// MARK: - Card view
+func timeLabel(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    if Calendar.current.isDateInToday(date) {
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+    } else {
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+    }
+    return formatter.string(from: date)
+}
+
+// MARK: - Floating card
 
 /// The colored strip. Dragging it moves the window.
 struct DragHandle: NSViewRepresentable {
@@ -80,8 +121,7 @@ struct DragHandle: NSViewRepresentable {
 
 struct NoteCard: View {
     @ObservedObject var note: Note
-    let onNew: () -> Void
-    let onDelete: () -> Void
+    let actions: NoteActions
 
     var body: some View {
         let palette = Palette.at(note.color)
@@ -90,7 +130,9 @@ struct NoteCard: View {
                 LinearGradient(colors: [palette.top, palette.bottom], startPoint: .top, endPoint: .bottom)
                 DragHandle()
                 Menu {
-                    Button("New Note", action: onNew)
+                    Button("Show in Notes List") { actions.showInList(note) }
+                    Button("Stop Floating") { note.floating = false }
+                    Button("New Floating Note", action: actions.newFloatingNote)
                     Divider()
                     ForEach(Palette.all.indices, id: \.self) { index in
                         Button {
@@ -104,7 +146,7 @@ struct NoteCard: View {
                         }
                     }
                     Divider()
-                    Button("Delete Note", role: .destructive, action: onDelete)
+                    Button("Delete Note", role: .destructive) { actions.delete(note) }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 13, weight: .bold))
@@ -148,17 +190,170 @@ struct NoteCard: View {
         )
         .preferredColorScheme(.dark)
     }
+}
 
-    private func timeLabel(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        if Calendar.current.isDateInToday(date) {
-            formatter.dateStyle = .none
-            formatter.timeStyle = .short
-        } else {
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .short
+// MARK: - Notes list window
+
+struct NoteRow: View {
+    @ObservedObject var note: Note
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Palette.at(note.color).top)
+                .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(note.title.isEmpty ? "New Note" : note.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text(timeLabel(note.updatedAt) + "  " + preview)
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if note.floating {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .help("Floating on screen")
+            }
         }
-        return formatter.string(from: date)
+        .padding(.vertical, 4)
+    }
+
+    private var preview: String {
+        let line = note.text.split(separator: "\n", omittingEmptySubsequences: true).first
+        return line.map(String.init) ?? "No text"
+    }
+}
+
+struct NoteEditor: View {
+    @ObservedObject var note: Note
+    let actions: NoteActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                ForEach(Palette.all.indices, id: \.self) { index in
+                    Button {
+                        note.color = index
+                    } label: {
+                        Circle()
+                            .fill(Palette.all[index].top)
+                            .frame(width: 14, height: 14)
+                            .overlay(
+                                Circle().strokeBorder(Color.white, lineWidth: index == note.color ? 2 : 0)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(Palette.all[index].name)
+                }
+                Spacer()
+                Toggle(isOn: $note.floating) {
+                    Label("Float on screen", systemImage: note.floating ? "pin.fill" : "pin")
+                }
+                .toggleStyle(.button)
+                .help("Keep this note above all windows")
+                Button {
+                    actions.delete(note)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .help("Delete note")
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            TextField("Title", text: $note.title)
+                .textFieldStyle(.plain)
+                .font(.system(size: 22, weight: .bold))
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+
+            Text(timeLabel(note.updatedAt))
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 20)
+                .padding(.top, 4)
+
+            TextEditor(text: $note.text)
+                .font(.system(size: 14))
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 15)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+        }
+    }
+}
+
+struct LibraryView: View {
+    @ObservedObject var store: NoteStore
+    let actions: NoteActions
+    @State private var search = ""
+
+    private var visibleNotes: [Note] {
+        let sorted = store.notes.sorted { $0.updatedAt > $1.updatedAt }
+        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
+        if query.isEmpty { return sorted }
+        return sorted.filter {
+            $0.title.lowercased().contains(query) || $0.text.lowercased().contains(query)
+        }
+    }
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                    TextField("Search", text: $search)
+                        .textFieldStyle(.plain)
+                    Button(action: actions.newNote) {
+                        Image(systemName: "square.and.pencil")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("New note")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+
+                Divider()
+
+                List(selection: $store.selection) {
+                    ForEach(visibleNotes) { note in
+                        NoteRow(note: note)
+                            .tag(note.id)
+                            .contextMenu {
+                                Button(note.floating ? "Stop Floating" : "Float on Screen") {
+                                    note.floating.toggle()
+                                }
+                                Button("Delete Note", role: .destructive) { actions.delete(note) }
+                            }
+                    }
+                }
+                .listStyle(.sidebar)
+            }
+            .frame(minWidth: 220, idealWidth: 260, maxWidth: 380)
+
+            Group {
+                if let note = store.selected {
+                    NoteEditor(note: note, actions: actions).id(note.id)
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "note.text")
+                            .font(.system(size: 36))
+                            .foregroundColor(.secondary)
+                        Text(store.notes.isEmpty ? "No notes yet" : "Select a note")
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -172,11 +367,21 @@ final class NotePanel: NSPanel {
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var notes: [Note] = []
+    private let store = NoteStore()
     private var panels: [UUID: NotePanel] = [:]
+    private var libraryWindow: NSWindow?
     private var statusItem: NSStatusItem!
     private var saveTimer: Timer?
     private var hidden = false
+
+    private var actions: NoteActions {
+        NoteActions(
+            newNote: { [weak self] in self?.newListNote() },
+            newFloatingNote: { [weak self] in self?.newFloatingNote() },
+            delete: { [weak self] note in self?.delete(note) },
+            showInList: { [weak self] note in self?.showLibrary(select: note.id) }
+        )
+    }
 
     private var fileURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -188,15 +393,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenus()
         load()
-        if notes.isEmpty {
-            newNote()
-        } else {
-            for note in notes { open(note) }
-        }
+        for note in store.notes { register(note) }
+        showLibrary(select: nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         save()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    /// Clicking the Dock icon brings the list back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showLibrary(select: nil)
+        return false
     }
 
     // MARK: Menus
@@ -205,14 +417,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "note.text", accessibilityDescription: "FloatNotes")
         let menu = NSMenu()
-        menu.addItem(withTitle: "New Note", action: #selector(newNote), keyEquivalent: "n").target = self
-        menu.addItem(withTitle: "Show / Hide All", action: #selector(toggleAll), keyEquivalent: "h").target = self
+        menu.addItem(withTitle: "Open Notes List", action: #selector(openLibrary), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "New Floating Note", action: #selector(newFloatingNote), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Show / Hide Floating Notes", action: #selector(toggleAll), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit FloatNotes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit FloatNotes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         statusItem.menu = menu
 
-        // Hidden main menu so Cmd+C / V / X / A / Z work inside notes.
         let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Hide FloatNotes", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit FloatNotes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let fileItem = NSMenuItem()
+        let file = NSMenu(title: "File")
+        file.addItem(withTitle: "New Note", action: #selector(newListNote), keyEquivalent: "n").target = self
+        let floatItem = file.addItem(withTitle: "New Floating Note", action: #selector(newFloatingNote), keyEquivalent: "n")
+        floatItem.keyEquivalentModifierMask = [.command, .shift]
+        floatItem.target = self
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileItem.submenu = file
+        main.addItem(fileItem)
+
         let editItem = NSMenuItem()
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -225,26 +457,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Notes List", action: #selector(openLibrary), keyEquivalent: "0").target = self
+        window.addItem(withTitle: "Show / Hide Floating Notes", action: #selector(toggleAll), keyEquivalent: "").target = self
+        windowItem.submenu = window
+        main.addItem(windowItem)
+
         NSApp.mainMenu = main
+    }
+
+    // MARK: Notes list window
+
+    @objc private func openLibrary() {
+        showLibrary(select: nil)
+    }
+
+    private func showLibrary(select id: UUID?) {
+        if let id = id { store.selection = id }
+        if libraryWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 540),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+            window.title = "FloatNotes"
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.minSize = NSSize(width: 560, height: 340)
+            window.contentView = NSHostingView(rootView: LibraryView(store: store, actions: actions))
+            window.center()
+            window.setFrameAutosaveName("FloatNotesLibrary")
+            libraryWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        libraryWindow?.makeKeyAndOrderFront(nil)
     }
 
     // MARK: Notes
 
-    @objc private func newNote() {
+    private func makeNote(floating: Bool) -> Note {
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let offset = Double(notes.count % 8) * 26
+        let offset = Double(panels.count % 8) * 26
         let data = NoteData(id: UUID(), title: "", text: "", color: 0,
                             x: screen.midX - 130 + offset, y: screen.midY - 20 - offset,
-                            w: 260, h: 240, updatedAt: Date())
+                            w: 260, h: 240, updatedAt: Date(), floating: floating)
         let note = Note(data: data)
-        notes.append(note)
-        open(note)
-        if hidden { toggleAll() }
-        panels[note.id]?.makeKeyAndOrderFront(nil)
+        store.notes.append(note)
+        register(note)
         scheduleSave()
+        return note
     }
 
-    private func open(_ note: Note) {
+    @objc private func newListNote() {
+        let note = makeNote(floating: false)
+        showLibrary(select: note.id)
+    }
+
+    @objc private func newFloatingNote() {
+        let note = makeNote(floating: true)
+        if hidden { toggleAll() }
+        panels[note.id]?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Hook a note up to saving and to its floating card.
+    private func register(_ note: Note) {
+        note.onChange = { [weak self] in self?.scheduleSave() }
+        note.onFloatingChange = { [weak self, weak note] in
+            if let note = note { self?.syncPanel(note) }
+        }
+        syncPanel(note)
+    }
+
+    /// Open or close the floating card so it matches note.floating.
+    private func syncPanel(_ note: Note) {
+        if note.floating {
+            if panels[note.id] == nil { openPanel(note) }
+        } else {
+            panels[note.id]?.close()
+            panels[note.id] = nil
+        }
+    }
+
+    private func openPanel(_ note: Note) {
         let panel = NotePanel(contentRect: note.frame,
                               styleMask: [.borderless, .resizable, .nonactivatingPanel],
                               backing: .buffered, defer: false)
@@ -261,17 +555,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.delegate = self
         panel.identifier = NSUserInterfaceItemIdentifier(note.id.uuidString)
 
-        let card = NoteCard(note: note,
-                            onNew: { [weak self] in self?.newNote() },
-                            onDelete: { [weak self, weak note] in
-                                if let note = note { self?.delete(note) }
-                            })
-        let host = NSHostingView(rootView: card)
+        let host = NSHostingView(rootView: NoteCard(note: note, actions: actions))
         host.sizingOptions = []
         panel.contentView = host
         panel.setFrame(onScreen(note.frame), display: true)
 
-        note.onChange = { [weak self] in self?.scheduleSave() }
         panels[note.id] = panel
         if !hidden { panel.orderFrontRegardless() }
     }
@@ -290,7 +578,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func delete(_ note: Note) {
         panels[note.id]?.close()
         panels[note.id] = nil
-        notes.removeAll { $0.id == note.id }
+        if store.selection == note.id { store.selection = nil }
+        store.notes.removeAll { $0.id == note.id }
         scheduleSave()
     }
 
@@ -307,10 +596,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) { track(notification) }
 
     private func track(_ notification: Notification) {
-        guard let panel = notification.object as? NSPanel,
+        guard let panel = notification.object as? NotePanel,
               let raw = panel.identifier?.rawValue,
               let id = UUID(uuidString: raw),
-              let note = notes.first(where: { $0.id == id }) else { return }
+              let note = store.notes.first(where: { $0.id == id }) else { return }
         note.frame = panel.frame
         panel.invalidateShadow()
         scheduleSave()
@@ -323,11 +612,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         if let saved = try? decoder.decode([NoteData].self, from: data) {
-            notes = saved.map { Note(data: $0) }
+            store.notes = saved.map { Note(data: $0) }
         }
     }
 
     private func scheduleSave() {
+        // Also refreshes the list order and previews.
+        store.objectWillChange.send()
         saveTimer?.invalidate()
         saveTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
             self?.save()
@@ -338,7 +629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted]
-        if let data = try? encoder.encode(notes.map { $0.data }) {
+        if let data = try? encoder.encode(store.notes.map { $0.data }) {
             try? data.write(to: fileURL, options: .atomic)
         }
     }
@@ -347,5 +638,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.regular)
 app.run()
